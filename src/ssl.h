@@ -241,6 +241,8 @@ struct SolverWorkspace {
   std::vector<int> activeSubset;  /* m */
   std::vector<double> weightsBar;  /* n */
   std::vector<double> outputsBar;  /* m */
+  /* number of direct solves made with this workspace; prepare keeps it */
+  std::size_t directSolves = 0;
 };
 
 /* svmlin algorithms and their subroutines */

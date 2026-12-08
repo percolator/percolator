@@ -1,3 +1,9 @@
+Unreleased
+Speed and memory (output unchanged):
+* L2_SVM_MFN with the direct solve (the default training) solved the least squares problem of an iteration a second time, from the same weights and on the same active set, when its solution passed the optimality check with the loose tolerance BIG_EPSILON, only to check it again with the strict one. The direct solve depends on neither, so the solution is now checked again without solving. This saves 87 of 587 direct solves (15%) on 1M synthetic PSMs. SVM training on 4M synthetic PSMs, 3 threads, two interleaved runs on a shared 4-core machine: CPU time 110.8-112.5 -> 96.0-105.5 s. The output files are byte-identical. --classic-training, whose CGLS solution depends on the tolerance, still solves again. Found when comparing L2_SVM_MFN with the Newton solver of OpenMS (issue #406).
+Interface changes (Crux and other library users):
+* SolverWorkspace::directSolves counts the direct solves made with the workspace.
+
 v4.00.1
 Fixes of defects that OpenMS reported (issue #406). Results change only with -F 0 together with -N or --reset-algorithm.
 Fixes:
