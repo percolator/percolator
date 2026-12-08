@@ -313,6 +313,7 @@ int directLeastSquares(const AlgIn& data, const double lambda, const int* J,
   const int n = data.n;
   double* G = workspace.gram.data();  // upper triangle, row-major
   double* b = workspace.r.data();
+  ++workspace.directSolves;
   accumulateNormalEquations(data, J, active, cpos, cneg, G, b);
   // Cholesky factorisation G = L L', with L stored in the lower triangle
   for (int j = 0; j < n; j++) {
@@ -500,6 +501,9 @@ int L2_SVM_MFN(const AlgIn& data, const options& Options,
   double* o_bar = workspace.outputsBar.data();
   double delta = 0.0;
   int ii = 0;
+  // set when the solution of the previous iteration is checked again with a
+  // smaller epsilon (see below)
+  bool reuseSolution = false;
   while (iter < Options.mfnitermax) {
     iter++;
     if (VERB > 4) {
@@ -507,15 +511,18 @@ int L2_SVM_MFN(const AlgIn& data, const options& Options,
           << " active examples, " << " objective_value = " << F << ")"
           << endl;
     }
-    memcpy(w_bar, w, sizeof(double)*static_cast<std::size_t>(n));
-    memcpy(o_bar, o, sizeof(double)*static_cast<std::size_t>(m));
-    opt = Options.directSolve
-              ? directLeastSquares(data, lambda, activeSet, active, w_bar,
-                                   o_bar, cpos, cneg, workspace)
-              : CGLS(data, lambda, cgitermax, epsilon, activeSet, active,
-                     w_bar, o_bar, cpos, cneg, workspace);
-    // outputs of the inactive examples, which CGLS did not update
-    scoreRows(activeSet + active, m - active, data, n0, w_bar, o_bar);
+    if (!reuseSolution) {
+      memcpy(w_bar, w, sizeof(double)*static_cast<std::size_t>(n));
+      memcpy(o_bar, o, sizeof(double)*static_cast<std::size_t>(m));
+      opt = Options.directSolve
+                ? directLeastSquares(data, lambda, activeSet, active, w_bar,
+                                     o_bar, cpos, cneg, workspace)
+                : CGLS(data, lambda, cgitermax, epsilon, activeSet, active,
+                       w_bar, o_bar, cpos, cneg, workspace);
+      // outputs of the inactive examples, which CGLS did not update
+      scoreRows(activeSet + active, m - active, data, n0, w_bar, o_bar);
+    }
+    reuseSolution = false;
     if (ini == 0) {
       cgitermax = CGITERMAX;
       ini = 1;
@@ -540,6 +547,12 @@ int L2_SVM_MFN(const AlgIn& data, const options& Options,
             << " case converged (speedup heuristic 2). Continuing with epsilon="
             << EPSILON << endl;
         }
+        // The next iteration solves on the same active set from the same w
+        // and o. The direct solve depends on neither epsilon nor the
+        // starting point, so it would give the same w_bar and o_bar bit for
+        // bit: they are checked again with the smaller epsilon instead.
+        // CGLS stops at epsilon and solves again.
+        reuseSolution = Options.directSolve;
         continue;
       } else {
         memcpy(w, w_bar, sizeof(double)*static_cast<std::size_t>(n));

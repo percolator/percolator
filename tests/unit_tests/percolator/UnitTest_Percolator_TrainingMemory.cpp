@@ -184,6 +184,40 @@ TEST(TrainingMemoryTest, reusedSolverWorkspaceGivesTheSameSolution) {
   }
 }
 
+// When the solution of the direct solve passes the optimality check with
+// BIG_EPSILON, L2_SVM_MFN checks it again with the smaller epsilon. The
+// direct solve does not depend on epsilon, so the solution is not computed a
+// second time. Two examples, (1, 0, 1) with label +1 and (0, 1, 1) with
+// label -1 (the last column is the intercept): with lambda = C = 1 the least
+// squares solution is w = (0.5, -0.5, 0), with the outputs 0.5 and -0.5
+// inside the margin, so the first solve is optimal for both epsilons.
+TEST(TrainingMemoryTest, directSolveIsNotRepeatedForTheSmallerEpsilon) {
+  const int n = 3;
+  std::vector<double> storage = {0.0, 1.0, 1.0,   // label -1
+                                 1.0, 0.0, 1.0};  // label +1
+  AlgIn data(n);
+  data.add(&storage[0], -1);  // negatives first, as Scores adds them
+  data.negatives = data.m;
+  data.add(&storage[3], 1);
+  data.positives = data.m - data.negatives;
+  options opts;
+  opts.lambda = 1.0;
+  opts.lambda_u = 1.0;
+  opts.epsilon = EPSILON;
+  opts.cgitermax = CGITERMAX;
+  opts.mfnitermax = MFNITERMAX;
+  opts.directSolve = true;
+  SolverWorkspace workspace;
+  std::vector<double> w(n, 0.0), o(2, 0.0);
+  EXPECT_EQ(1, L2_SVM_MFN(data, opts, w, o, 1.0, 1.0, workspace));
+  EXPECT_EQ(1u, workspace.directSolves);
+  EXPECT_NEAR(0.5, w[0], 1e-12);
+  EXPECT_NEAR(-0.5, w[1], 1e-12);
+  EXPECT_NEAR(0.0, w[2], 1e-12);
+  EXPECT_NEAR(-0.5, o[0], 1e-12);
+  EXPECT_NEAR(0.5, o[1], 1e-12);
+}
+
 // Rows of a pool set up for in-place training end with the intercept 1.0
 // of the SVM, also when a row is used again after deallocate, and do not
 // overlap; by default the rows hold the features only.
