@@ -1,3 +1,8 @@
+v4.00.2
+Only --tdc-pep changes; q values, the default PEPs and all other options give the same results as 4.00.1.
+Changes of results:
+* --tdc-pep (Percolator and qvality): the decoy rate is fitted with one decoy added above the best PSM, the +1 of the q values (decoys + 1)/targets. Before, the fit by score added a target there, and the fit by rank (--rank-pep) added nothing, so the fitted decoy rate of the best PSMs could fall to its floor of 1e-20, and their PEPs with it. With --pava-pep the PEP of the first block is now the q value of the best target (with RESET twice (decoys + 1)/targets, as the q values), and the PSMs below that block keep their PEPs. Synthetic concatenated sets of 20,000 and 200,000 PSMs, 10 of each: the PEP of the best target went from 1e-20 to its q value (median 2.7e-4 and 3.6e-5) with --pava-pep and to within 20% of it with I-splines; the sum of the PEPs of the targets with q < 0.01 rose by 1.000 in every set with --pava-pep and by 0.84 to 0.99 with I-splines. tests/benchmark/pep_calibration.py, 200,000 PSMs: the mean PEP of the targets with PEP below 1e-4 went from 3.3e-5 to 6.7e-5 with --pava-pep and from 3.4e-5 to 7.0e-5 with I-splines, against 6.7e-5 and 7.2e-5 incorrect; the Brier score is unchanged. With separate searches (mix-max) the I-spline fit does not follow a single decoy at the top: in a set of 20,000 PSMs, 2,675 of the 3,092 targets with q < 0.01 keep PEPs of about 1e-20 (2,683 before); --pava-pep gives the q value of the best target there too. In tests/ci/option_matrix.sh the 11 output files of the four --tdc-pep runs change, in the PEP column only, by at most 0.0035.
+
 v4.00.1
 Fixes of defects that OpenMS reported (issue #406). Results change only with -F 0 together with -N or --reset-algorithm.
 Fixes:
