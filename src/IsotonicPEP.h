@@ -18,7 +18,9 @@ class InferPEP {
         // Calibrate PEPs from q-values (qns) or from target/decoy labels (TDC)
         std::vector<double> qns_to_pep(const std::vector<double>& q_values, const std::vector<double>& scores);
         // PEP = oddsFactor * p / (1 - p) for the fitted decoy rate p, clamped
-        // to [0, 1]; oddsFactor corrects for unequal null sizes (mix-max)
+        // to [0, 1]; oddsFactor corrects for unequal null sizes (mix-max).
+        // The fit includes one decoy above the best PSM, the +1 of the q
+        // values; without scores, is_decoy must be sorted best first.
         std::vector<double> tdc_to_pep(const std::vector<double>& is_decoy, const std::vector<double>& scores = {},
                                        double oddsFactor = 1.0);
 

@@ -2,14 +2,17 @@
 #include <algorithm>
 #include <iostream> // for std::cerr, std::endl
 #include <cmath>
+#include <limits>
 #include <numeric>
 #include <random>
+#include <utility>
 #include <vector>
 #include <tuple>
 #include <string>
 
 #include "IsotonicPEP.h"          // your class (InferPEP)
 #include "MonotoneRegressor.h"    // RegressorType, MonotoneParams factory
+#include "PosteriorEstimator.h"   // getQValues, for the q values
 
 namespace {
 
@@ -334,5 +337,168 @@ TEST(PavaTiesTest, TdcPepsOfEqualScoresAreEqual) {
     } else {
       EXPECT_LE(pep[i - 1], pep[i]) << "PSM " << i;
     }
+  }
+}
+
+// --- The decoy anchor of tdc_to_pep -------------------------------------
+//
+// tdc_to_pep adds one decoy above the best PSM, the +1 of the q values
+// (decoys + 1) / targets. With PAVA the first block of the fitted decoy rate
+// is then the smallest mean of a prefix that includes the anchor,
+// (d_k + 1) / (t_k + d_k + 1), and its odds are (d_k + 1) / t_k: the PEP of
+// the first block is the q value of the best target, as Percolator and
+// qvality calculate it (FdrWalk), times the odds factor.
+
+namespace {
+
+// A concatenated search, best first: decoys get more likely down the list.
+// With tiesAtTop the first 30 PSMs share three scores, targets and decoys
+// mixed.
+SynthData make_tdc_list(unsigned seed, int n, bool tiesAtTop) {
+  std::mt19937 rng(seed);
+  SynthData data;
+  for (int i = 0; i < n; ++i) {
+    const double level = tiesAtTop && i < 30 ? 3.0 * n - 10.0 * (i / 10)
+                                             : static_cast<double>(n - i);
+    data.scores.push_back(level);
+    std::bernoulli_distribution decoy(0.5 * i / n + (i < 30 ? 0.1 : 0.0));
+    data.is_decoy.push_back(decoy(rng) ? 1.0 : 0.0);
+  }
+  return data;
+}
+
+// the q value of the best target, from the code behind the reported q values
+double qOfBestTarget(const SynthData& data, double nullTargetWinProb) {
+  std::vector<std::pair<double, bool> > combined;
+  for (size_t i = 0; i < data.scores.size(); ++i) {
+    combined.emplace_back(data.scores[i], data.is_decoy[i] < 0.5);
+  }
+  std::vector<double> q;
+  PosteriorEstimator::getQValues(1.0, combined, q, false, nullTargetWinProb);
+  return q.front();
+}
+
+// min over cut-offs at the ends of tie groups of (decoys + 1) / targets
+double minDecoysPlusOneOverTargets(const SynthData& data) {
+  double best = std::numeric_limits<double>::infinity();
+  int t = 0, d = 0;
+  const size_t n = data.scores.size();
+  for (size_t i = 0; i < n; ++i) {
+    (data.is_decoy[i] > 0.5 ? d : t) += 1;
+    const bool groupEnd = i + 1 == n || data.scores[i + 1] != data.scores[i];
+    if (groupEnd && t > 0) best = std::min(best, (d + 1.0) / t);
+  }
+  return best;
+}
+
+}  // namespace
+
+TEST(TdcPepAnchorTest, FirstPavaBlockIsTheQValueOfTheBestTarget) {
+  for (unsigned seed : {1u, 2u, 3u, 4u, 5u}) {
+    for (bool tiesAtTop : {false, true}) {
+      const SynthData data = make_tdc_list(seed, 2000, tiesAtTop);
+      const double q = qOfBestTarget(data, 0.5);
+      ASSERT_NEAR(minDecoysPlusOneOverTargets(data), q, 1e-12 * q);
+      InferPEP infer(/*use_ispline=*/false);
+      const std::vector<double> pep = infer.tdc_to_pep(data.is_decoy,
+                                                       data.scores);
+      // the first PSM is in the first block, targets and decoys alike
+      EXPECT_NEAR(q, pep.front(), 1e-12 * q)
+          << "seed " << seed << " ties " << tiesAtTop;
+      // the rank branch has no ties to pool, so only without them
+      if (!tiesAtTop) {
+        const std::vector<double> rankPep = infer.tdc_to_pep(data.is_decoy);
+        EXPECT_NEAR(q, rankPep.front(), 1e-12 * q) << "seed " << seed;
+      }
+    }
+  }
+}
+
+// RESET: each decoy stands for two incorrect targets, in the q values
+// (nullTargetWinProb 2/3) and in the odds factor of the PEPs.
+TEST(TdcPepAnchorTest, FirstPavaBlockWithTwoTargetsPerDecoy) {
+  const SynthData data = make_tdc_list(11, 3000, false);
+  const double q = qOfBestTarget(data, 2.0 / 3.0);
+  ASSERT_NEAR(2.0 * minDecoysPlusOneOverTargets(data), q, 1e-12 * q);
+  InferPEP infer(/*use_ispline=*/false);
+  const std::vector<double> pep =
+      infer.tdc_to_pep(data.is_decoy, data.scores, /*oddsFactor=*/2.0);
+  EXPECT_NEAR(q, pep.front(), 1e-12 * q);
+}
+
+TEST(TdcPepAnchorTest, EdgeCases) {
+  for (bool ispline : {false, true}) {
+    SCOPED_TRACE(ispline ? "I-spline" : "PAVA");
+    InferPEP infer(ispline);
+    // no PSMs
+    EXPECT_TRUE(infer.tdc_to_pep({}).empty());
+    EXPECT_TRUE(infer.tdc_to_pep({}, {}).empty());
+    // a single target or decoy: the anchor and the PSM, one decoy in two
+    for (double label : {0.0, 1.0}) {
+      for (bool withScores : {false, true}) {
+        const std::vector<double> pep =
+            withScores ? infer.tdc_to_pep({label}, {5.0})
+                       : infer.tdc_to_pep({label});
+        ASSERT_EQ(1u, pep.size());
+        EXPECT_GE(pep[0], 0.0);
+        EXPECT_LE(pep[0], 1.0);
+        if (!ispline) {
+          EXPECT_DOUBLE_EQ(1.0, pep[0]);
+        }
+      }
+    }
+    // only decoys: PEP 1
+    const std::vector<double> decoys(20, 1.0);
+    std::vector<double> scores(20);
+    for (int i = 0; i < 20; ++i) scores[i] = 20.0 - i;
+    for (double pep : infer.tdc_to_pep(decoys, scores)) {
+      EXPECT_DOUBLE_EQ(1.0, pep);
+    }
+    // only targets: the anchor is the only decoy. PAVA gives every target
+    // 1 / n, the q value (0 + 1) / n of the last cut-off; before, PEP 1e-20.
+    const std::vector<double> targets(50, 0.0);
+    std::vector<double> tscores(50);
+    for (int i = 0; i < 50; ++i) tscores[i] = 50.0 - i;
+    for (bool withScores : {false, true}) {
+      const std::vector<double> pep = withScores
+                                          ? infer.tdc_to_pep(targets, tscores)
+                                          : infer.tdc_to_pep(targets);
+      ASSERT_EQ(50u, pep.size());
+      for (double v : pep) {
+        EXPECT_GE(v, 1e-4);
+        EXPECT_LE(v, 1.0);
+        if (!ispline) {
+          EXPECT_NEAR(1.0 / 50, v, 1e-12);
+        }
+      }
+    }
+  }
+}
+
+// With PAVA the fit at a PSM is max over blocks starting at or above it of
+// min over their ends of the mean label. The anchor adds one more start, so
+// no PEP decreases, and below the first block (the anchor and the prefix
+// with the smallest mean) the fit is the one without the anchor.
+TEST(TdcPepAnchorTest, OnlyTheFirstPavaBlockChanges) {
+  const SynthData data = make_tdc_list(21, 2000, false);
+  InferPEP infer(/*use_ispline=*/false);
+  const std::vector<double> pep = infer.tdc_to_pep(data.is_decoy,
+                                                   data.scores);
+  // the fit without the anchor, from the regressor directly
+  auto pava = make_monotone_regressor(RegressorType::PAVA);
+  const std::vector<double> p0 =
+      pava->fit_xy(data.scores, data.is_decoy, 1e-20, 1.0 - 1e-20);
+  size_t firstBlockEnd = 1;
+  while (firstBlockEnd < pep.size() &&
+         pep[firstBlockEnd] == pep[firstBlockEnd - 1]) {
+    ++firstBlockEnd;
+  }
+  ASSERT_LT(firstBlockEnd, pep.size());
+  for (size_t i = 0; i < firstBlockEnd; ++i) {
+    EXPECT_GE(pep[i], p0[i] / (1.0 - p0[i])) << "PSM " << i;
+  }
+  for (size_t i = firstBlockEnd; i < pep.size(); ++i) {
+    EXPECT_DOUBLE_EQ(std::min(1.0, p0[i] / (1.0 - p0[i])), pep[i])
+        << "PSM " << i;
   }
 }
