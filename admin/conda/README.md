@@ -75,3 +75,8 @@ bioconda still has 3.9):
 None besides the version (`4.0.1` for the tag `rel-4-00-01`), the source
 URL and sha256, and the build number 0: the requirements and `build.sh`
 are those of 4.0.0.
+
+### Changes to the bioconda recipe for 4.0.2
+
+None besides the version (`4.0.2` for the tag `rel-4-00-02`), the source
+URL and sha256, and the build number 0, as for 4.0.1.

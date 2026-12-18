@@ -87,36 +87,46 @@ InferPEP::tdc_to_pep(const std::vector<double>& is_decoy,
   const auto start = print_timing ? clock_type::now() : clock_type::time_point{};
   if (VERB > 2) std::cerr << "[TIMING] entering tdc_to_pep\n";
 
+  if (is_decoy.empty()) {
+    return {};
+  }
+
   const double epsilon = 1e-20;
 
-  // Use scores directly in fit_xy path (no synthetic anchor point).
+  // Fit against the score, or against the rank without scores (--rank-pep).
   const bool will_use_fit_xy = !scores.empty();
 
+  // One decoy is added at the top of the list, as an anchor, in both
+  // branches: it is the +1 of the q values (decoys + 1) / targets. The
+  // fitted decoy rate of the best PSMs is then no smaller than one decoy in
+  // the PSMs above them, and with PAVA the PEP of the first block is
+  // min over cut-offs of (decoys + 1) / targets times oddsFactor, the q value
+  // of the best target. The odds factor is that of the real counts, without
+  // the anchor.
   std::vector<double> is_dec;
   std::vector<double> sc;
+  is_dec.reserve(is_decoy.size() + 1);
+  is_dec.push_back(1.0);
+  is_dec.insert(is_dec.end(), is_decoy.begin(), is_decoy.end());
   if (will_use_fit_xy) {
     assert(scores.size() == is_decoy.size());
-    is_dec = is_decoy;
-    sc = scores;
-
-    // A zero-decoy anchor just above the best observed score lets the monotone
-    // fit decay toward zero in the extreme high-score tail instead of forcing
-    // a positive floor from sparse decoys deeper in the list.
-    const auto mm = std::minmax_element(sc.begin(), sc.end());
+    // the anchor's score is just above the best observed score
+    const auto mm = std::minmax_element(scores.begin(), scores.end());
     const double score_span = *mm.second - *mm.first;
     const double delta = std::max(score_span * 1e-6, 1e-12);
-    sc.insert(sc.begin(), *mm.second + delta);
-    is_dec.insert(is_dec.begin(), 0.0);
-  } else {
-    is_dec = is_decoy;
+    sc.reserve(scores.size() + 1);
+    sc.push_back(*mm.second + delta);
+    sc.insert(sc.end(), scores.begin(), scores.end());
   }
+  // without scores the input is sorted best first (Scores::calcPep,
+  // PosteriorEstimator::estimateMonotonePEP), so the anchor is the top rank
 
   // Fit decoy rate p(decoy | x)
   const std::vector<double> decoy_rate = will_use_fit_xy
       ? regressor_ptr_->fit_xy(sc, is_dec, /*clip_lo=*/epsilon, /*clip_hi=*/1.0 - epsilon)
       : regressor_ptr_->fit_y(is_dec,      /*clip_lo=*/epsilon, /*clip_hi=*/1.0 - epsilon);
 
-  const size_t offset = will_use_fit_xy ? 1u : 0u;
+  const size_t offset = 1u;  // the anchor
   std::vector<double> pep_iso(is_decoy.size());
   for (size_t i = 0; i < pep_iso.size(); ++i) {
     double p = decoy_rate[i + offset];
