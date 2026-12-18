@@ -813,6 +813,8 @@ bool PosteriorEstimator::parseOptions(int argc, char** argv) {
                    "Estimate PEPs from the decoy rate p as a monotone function of the score, "
                    "instead of from the target q values: PEP = p/(1-p), multiplied by "
                    "pi0 * numTargets / max(1, numDecoys); -Y sets this factor to 1. "
+                   "One null score above the best score is added to the fit, as the "
+                   "+1 in the q values. "
                    "Requires a null_file.",
                    "",
                    TRUE_IF_SET);
