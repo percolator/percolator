@@ -578,7 +578,9 @@ bool Caller::parseOptions(int argc, char** argv) {
   cmd.defineOption("",
       "tdc-pep",
       "Calculate PEPs from target and decoy labels: fit the decoy rate p as "
-      "a monotone function of the score and report p/(1-p). Applies to the "
+      "a monotone function of the score and report p/(1-p). One decoy above "
+      "the best score is added to the fit, as the +1 in the q values, "
+      "(decoys + 1)/targets. Applies to the "
       "I-spline and --pava-pep regressions. With separate target and decoy "
       "searches the odds are multiplied by pi0 and the ratio of targets to "
       "decoys. By default PEPs are derived from the q values of the targets.",
