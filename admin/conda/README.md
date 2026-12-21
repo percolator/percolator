@@ -64,9 +64,9 @@ bioconda still has 3.9):
 - The requirements are then those of `meta.yaml` here: the C++ compiler,
   `stdlib('c')`, `cmake` and `make` to build, and `llvm-openmp  # [osx]` as
   host and run requirement.
-- `std::filesystem` needs macOS 10.15 or later; the conda-forge pinnings set
-  11.0 for both macOS platforms (November 2026), so the recipe needs no
-  setting of its own. CMake keeps the deployment target that conda sets
+- `std::filesystem` needs macOS 10.15 or later, but bioconda builds osx-64
+  for macOS 10.13 by default, so the recipe needs a `conda_build_config.yaml`
+  (see 4.0.2). CMake keeps the deployment target that conda sets
   (`MACOSX_DEPLOYMENT_TARGET`); only without one does it build for macOS
   12.0.
 
@@ -78,5 +78,20 @@ are those of 4.0.0.
 
 ### Changes to the bioconda recipe for 4.0.2
 
-None besides the version (`4.0.2` for the tag `rel-4-00-02`), the source
-URL and sha256, and the build number 0, as for 4.0.1.
+The version (`4.0.2` for the tag `rel-4-00-02`), the source URL and sha256,
+the build number 0, and a new file `conda_build_config.yaml` next to
+`meta.yaml`, as bioconda merged it:
+
+```
+# Percolator 4 uses C++17 std::filesystem, which libc++ provides only from
+# macOS 10.15 on; bioconda builds osx-64 for macOS 10.13 by default.
+c_stdlib_version:   # [osx and x86_64]
+  - "10.15"         # [osx and x86_64]
+```
+
+Without it the osx-64 build fails on `std::filesystem`.
+
+### Changes to the bioconda recipe for 4.0.3
+
+None besides the version (`4.0.3` for the tag `rel-4-00-03`), the source
+URL and sha256, and the build number 0; `conda_build_config.yaml` stays.
