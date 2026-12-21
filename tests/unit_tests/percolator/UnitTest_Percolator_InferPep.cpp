@@ -502,3 +502,145 @@ TEST(TdcPepAnchorTest, OnlyTheFirstPavaBlockChanges) {
         << "PSM " << i;
   }
 }
+
+// --- The floor of the I-spline fits ------------------------------------
+//
+// PAVA does not go below the value of its first block: the smallest q value
+// plus the pseudocount in q_to_pep and qns_to_pep, and the q value of the
+// best target in tdc_to_pep. A smooth I-spline fit can, at the top of the
+// list, where there are few decoys. The I-spline fits are therefore kept at
+// or above the smallest q value (q_to_pep, qns_to_pep) and the first PAVA
+// block of the decoy rate (tdc_to_pep).
+
+namespace {
+
+// best first: nClean targets, then a decoy rate that rises linearly from 0
+// to 0.5 over nRamp PSMs, then nTail PSMs at 0.5
+SynthData make_clean_top_list(unsigned seed, int nClean, int nRamp, int nTail) {
+  std::mt19937 rng(seed);
+  SynthData data;
+  const int n = nClean + nRamp + nTail;
+  for (int i = 0; i < n; ++i) {
+    double p = 0.5;
+    if (i < nClean) {
+      p = 0.0;
+    } else if (i < nClean + nRamp) {
+      p = 0.5 * (i - nClean) / nRamp;
+    }
+    std::bernoulli_distribution decoy(p);
+    data.is_decoy.push_back(decoy(rng) ? 1.0 : 0.0);
+    data.scores.push_back(static_cast<double>(n - i));
+  }
+  return data;
+}
+
+// the q values and scores of the targets, best first
+void targetQValues(const SynthData& data, std::vector<double>& q,
+                   std::vector<double>& scores) {
+  std::vector<std::pair<double, bool> > combined;
+  for (size_t i = 0; i < data.scores.size(); ++i) {
+    combined.emplace_back(data.scores[i], data.is_decoy[i] < 0.5);
+  }
+  PosteriorEstimator::getQValues(1.0, combined, q, false, 0.5);
+  scores.clear();
+  for (size_t i = 0; i < data.scores.size(); ++i) {
+    if (data.is_decoy[i] < 0.5) scores.push_back(data.scores[i]);
+  }
+}
+
+struct CleanTopCase {
+  int nClean, nRamp, nTail;
+};
+
+// lists where the I-spline fits went below the floor before it was added
+const CleanTopCase kCleanTopCases[] = {{5000, 200, 3000},
+                                       {2000, 500, 2000},
+                                       {0, 2000, 2000}};
+
+}  // namespace
+
+TEST(PepFloorTest, QToPepIsNotBelowTheSmallestQValue) {
+  for (bool ispline : {false, true}) {
+    for (const CleanTopCase& c : kCleanTopCases) {
+      for (unsigned seed : {1u, 2u, 3u}) {
+        SCOPED_TRACE(::testing::Message()
+                     << (ispline ? "I-spline" : "PAVA") << " " << c.nClean
+                     << " " << c.nRamp << " " << c.nTail << " seed " << seed);
+        const SynthData data =
+            make_clean_top_list(seed, c.nClean, c.nRamp, c.nTail);
+        std::vector<double> q, scores;
+        targetQValues(data, q, scores);
+        const double qMin = q.front();
+        InferPEP infer(ispline);
+        const std::vector<double> byRank = infer.q_to_pep(q);
+        const std::vector<double> byScore = infer.qns_to_pep(q, scores);
+        ASSERT_EQ(q.size(), byRank.size());
+        ASSERT_EQ(q.size(), byScore.size());
+        for (size_t i = 0; i < q.size(); ++i) {
+          ASSERT_GE(byRank[i], qMin * (1.0 - 1e-12)) << "target " << i;
+          ASSERT_GE(byScore[i], qMin * (1.0 - 1e-12)) << "target " << i;
+          if (i > 0) {
+            ASSERT_GE(byRank[i], byRank[i - 1]) << "target " << i;
+            ASSERT_GE(byScore[i], byScore[i - 1]) << "target " << i;
+          }
+        }
+      }
+    }
+  }
+}
+
+TEST(PepFloorTest, TdcPepIsNotBelowTheQValueOfTheBestTarget) {
+  for (bool ispline : {false, true}) {
+    for (const CleanTopCase& c : kCleanTopCases) {
+      for (unsigned seed : {1u, 2u, 3u}) {
+        SCOPED_TRACE(::testing::Message()
+                     << (ispline ? "I-spline" : "PAVA") << " " << c.nClean
+                     << " " << c.nRamp << " " << c.nTail << " seed " << seed);
+        const SynthData data =
+            make_clean_top_list(seed, c.nClean, c.nRamp, c.nTail);
+        InferPEP infer(ispline);
+        for (double oddsFactor : {1.0, 2.0}) {
+          // the q value of the best target, with one or two incorrect
+          // targets per decoy
+          const double q = qOfBestTarget(
+              data, oddsFactor == 1.0 ? 0.5 : 2.0 / 3.0);
+          const double floor = std::min(1.0, q) * (1.0 - 1e-12);
+          const std::vector<double> byScore =
+              infer.tdc_to_pep(data.is_decoy, data.scores, oddsFactor);
+          const std::vector<double> byRank =
+              infer.tdc_to_pep(data.is_decoy, {}, oddsFactor);
+          for (size_t i = 0; i < data.is_decoy.size(); ++i) {
+            ASSERT_GE(byScore[i], floor) << "odds " << oddsFactor << " PSM " << i;
+            ASSERT_GE(byRank[i], floor) << "odds " << oddsFactor << " PSM " << i;
+          }
+        }
+      }
+    }
+  }
+}
+
+// With tied scores the first PAVA block ends at the end of a tie group, and
+// so does the floor of the I-spline fit. Here PSMs 4995 to 5004 share a
+// score, five targets and then five decoys, after 4995 targets: the q value
+// of the best target is 1 / 4995, not the 1 / 5000 of the cut-off between
+// the tied targets and decoys.
+TEST(PepFloorTest, TdcPepFloorEndsAtATieGroup) {
+  for (unsigned seed : {1u, 2u, 3u}) {
+    SynthData data = make_clean_top_list(seed, 5000, 200, 3000);
+    for (size_t i = 4995; i < 5005; ++i) {
+      data.scores[i] = data.scores[4995];
+      data.is_decoy[i] = i < 5000 ? 0.0 : 1.0;
+    }
+    const double q = qOfBestTarget(data, 0.5);
+    ASSERT_NEAR(1.0 / 4995, q, 1e-12 * q);
+    for (bool ispline : {false, true}) {
+      InferPEP infer(ispline);
+      const std::vector<double> pep = infer.tdc_to_pep(data.is_decoy,
+                                                       data.scores);
+      for (double v : pep) {
+        ASSERT_GE(v, q * (1.0 - 1e-12))
+            << (ispline ? "I-spline" : "PAVA") << " seed " << seed;
+      }
+    }
+  }
+}
