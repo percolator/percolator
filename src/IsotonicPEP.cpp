@@ -5,6 +5,7 @@
 #include <stdexcept>
 #include <cmath>
 #include <numeric>    // for std::iota
+#include <functional> // for std::greater
 #include <cassert>
 #include <iostream>
 #include <chrono>
@@ -31,9 +32,47 @@ std::vector<double> q_values_to_raw_pep(const std::vector<double>& q_values) {
   }
   return raw_pep;
 }
+
+// The lower bound of the I-spline fits of the PEPs from q values: the
+// smallest q value, the lowest local FDR that the decoys support. PAVA does
+// not go below it: its first block is the smallest q value plus the
+// pseudocount. An I-spline can, at the top of the list.
+double q_value_floor(const std::vector<double>& q_values, double eps) {
+  if (q_values.empty()) return eps;
+  return std::max(eps, *std::min_element(q_values.begin(), q_values.end()));
+}
+
+// The lower bound of the I-spline fit of the decoy rate in tdc_to_pep: the
+// value of the first PAVA block of the same labels, the smallest mean label
+// of a prefix of the list (best first) that includes the anchor decoy and
+// ends at the end of a group of tied scores, (decoys + 1) / (PSMs + 1).
+// Without scores (by rank) every position ends a prefix.
+double decoy_rate_floor(const std::vector<double>& is_decoy,
+                        const std::vector<double>& scores) {
+  const size_t n = is_decoy.size();
+  std::vector<size_t> order(n);
+  std::iota(order.begin(), order.end(), size_t{0});
+  if (!scores.empty() &&
+      !std::is_sorted(scores.begin(), scores.end(), std::greater<double>())) {
+    std::stable_sort(order.begin(), order.end(), [&scores](size_t a, size_t b) {
+      return scores[a] > scores[b];
+    });
+  }
+  double decoys = 1.0, count = 1.0;  // the anchor
+  double best = 1.0;
+  for (size_t j = 0; j < n; ++j) {
+    const size_t i = order[j];
+    decoys += is_decoy[i];
+    count += 1.0;
+    const bool group_end =
+        scores.empty() || j + 1 == n || scores[order[j + 1]] != scores[i];
+    if (group_end) best = std::min(best, decoys / count);
+  }
+  return best;
+}
 }  // namespace
 
-InferPEP::InferPEP(bool use_ispline)
+InferPEP::InferPEP(bool use_ispline) : use_ispline_(use_ispline)
 {
     if (use_ispline) {
         regressor_ptr_ = make_monotone_regressor(RegressorType::ISPLINE_TRR);
@@ -59,7 +98,8 @@ std::vector<double> InferPEP::q_to_pep(const std::vector<double>& q_values) {
       for (auto& v : raw_pep) v += pseudo;
     }
     const double eps = 1e-10;
-    return regressor_ptr_->fit_y(raw_pep, /*clip_lo=*/eps);
+    const double lo = use_ispline_ ? q_value_floor(q_values, eps) : eps;
+    return regressor_ptr_->fit_y(raw_pep, /*clip_lo=*/lo);
 }
 
 std::vector<double> InferPEP::qns_to_pep(const std::vector<double>& q_values, const std::vector<double>& scores) {
@@ -73,7 +113,8 @@ std::vector<double> InferPEP::qns_to_pep(const std::vector<double>& q_values, co
       for (auto& v : raw_pep) v += pseudo;
     }
     const double eps = 1e-10;
-    return regressor_ptr_->fit_xy(scores, raw_pep, /*clip_lo=*/eps);
+    const double lo = use_ispline_ ? q_value_floor(q_values, eps) : eps;
+    return regressor_ptr_->fit_xy(scores, raw_pep, /*clip_lo=*/lo);
 }
 
 std::vector<double>
@@ -121,10 +162,17 @@ InferPEP::tdc_to_pep(const std::vector<double>& is_decoy,
   // without scores the input is sorted best first (Scores::calcPep,
   // PosteriorEstimator::estimateMonotonePEP), so the anchor is the top rank
 
+  // With I-splines the decoy rate is kept at or above the first PAVA block
+  // of the same labels (decoy_rate_floor): a smooth fit can drop below the
+  // anchor's share at the top of the list, PAVA cannot.
+  const double lo = use_ispline_
+      ? std::min(std::max(epsilon, decoy_rate_floor(is_decoy, scores)), 1.0 - epsilon)
+      : epsilon;
+
   // Fit decoy rate p(decoy | x)
   const std::vector<double> decoy_rate = will_use_fit_xy
-      ? regressor_ptr_->fit_xy(sc, is_dec, /*clip_lo=*/epsilon, /*clip_hi=*/1.0 - epsilon)
-      : regressor_ptr_->fit_y(is_dec,      /*clip_lo=*/epsilon, /*clip_hi=*/1.0 - epsilon);
+      ? regressor_ptr_->fit_xy(sc, is_dec, /*clip_lo=*/lo, /*clip_hi=*/1.0 - epsilon)
+      : regressor_ptr_->fit_y(is_dec,      /*clip_lo=*/lo, /*clip_hi=*/1.0 - epsilon);
 
   const size_t offset = 1u;  // the anchor
   std::vector<double> pep_iso(is_decoy.size());
