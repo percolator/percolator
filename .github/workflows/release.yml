@@ -66,10 +66,24 @@ jobs:
         GH_TOKEN: ${{ github.token }}
         GH_REPO: ${{ github.repository }}
         TAG: ${{ github.ref_name }}
+      # The release of the tag is looked up in the REST list of releases,
+      # which includes drafts; gh release view and gh release upload find a
+      # draft by its tag through GraphQL, which can miss it. The zip files
+      # are attached to an existing release through the REST API for the
+      # same reason, each replacing an asset of the same name.
       run: |
-        if gh release view "$TAG" > /dev/null 2>&1; then
-          echo "release $TAG exists: attaching the zip files, notes unchanged"
-          gh release upload "$TAG" assets/*.zip --clobber
-        else
+        id=$(gh api --paginate "repos/$GH_REPO/releases" --jq ".[] | select(.tag_name == \"$TAG\") | .id" | head -n 1)
+        if [ -z "$id" ]; then
           gh release create "$TAG" assets/*.zip --draft --verify-tag --title "$TAG" --notes-file notes.md
+          exit 0
         fi
+        echo "release $TAG exists (id $id): attaching the zip files, notes unchanged"
+        for file in assets/*.zip; do
+          name=$(basename "$file")
+          old=$(gh api --paginate "repos/$GH_REPO/releases/$id/assets" --jq ".[] | select(.name == \"$name\") | .id")
+          for asset in $old; do
+            gh api -X DELETE "repos/$GH_REPO/releases/assets/$asset"
+          done
+          gh api -X POST -H "Content-Type: application/zip" --input "$file" \
+            "https://uploads.github.com/repos/$GH_REPO/releases/$id/assets?name=$name" --jq .name
+        done
