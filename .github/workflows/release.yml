@@ -7,9 +7,11 @@ name: Release
 # version in src/ChangeLog as release notes (admin/release_notes.py). The
 # draft is published by hand after its notes are read: Releases, the draft,
 # Edit, Publish release; or gh release edit rel-X-YY-ZZ --draft=false.
-# If a release of the tag exists, published or draft, the zip files are
-# attached to it, replacing files of the same name, and its notes and state
-# are left as they are.
+# If a draft release of the tag exists, its zip files are replaced. A
+# published release only gets the zip files it lacks; none of its files is
+# replaced. The notes and state of an existing release are left as they
+# are. Nothing is attached if the tag no longer points to the commit that
+# was built.
 #
 # The job check fails within a minute, and nothing is built, if the tag's
 # version is not that of CommonCMake.txt or src/ChangeLog has no section of
@@ -51,8 +53,11 @@ jobs:
         path: artifacts
     - name: zip
       # the files of each artifact at the top of its zip file, as in the
-      # archives that the Actions page offers for download
+      # archives that the Actions page offers for download. download-artifact
+      # writes every file with mode 644, so the raw macOS binaries get their
+      # mode 755 back first.
       run: |
+        chmod 755 artifacts/osx-binaries-*/*
         mkdir assets
         for dir in artifacts/*/; do
           name=$(basename "$dir")
@@ -70,17 +75,33 @@ jobs:
       # which includes drafts; gh release view and gh release upload find a
       # draft by its tag through GraphQL, which can miss it. The zip files
       # are attached to an existing release through the REST API for the
-      # same reason, each replacing an asset of the same name.
+      # same reason. A file of a draft is deleted before its replacement is
+      # uploaded; a failed upload leaves the draft without it until the job
+      # is run again, but no one downloads from a draft.
       run: |
-        id=$(gh api --paginate "repos/$GH_REPO/releases" --jq ".[] | select(.tag_name == \"$TAG\") | .id" | head -n 1)
-        if [ -z "$id" ]; then
+        tagged=$(gh api "repos/$GH_REPO/commits/refs/tags/$TAG" --jq .sha)
+        if [ "$tagged" != "$GITHUB_SHA" ]; then
+          echo "tag $TAG points to $tagged, but $GITHUB_SHA was built: nothing attached"
+          exit 1
+        fi
+        release=$(gh api --paginate "repos/$GH_REPO/releases" --jq ".[] | select(.tag_name == \"$TAG\") | [.id, .draft] | @tsv" | head -n 1)
+        if [ -z "$release" ]; then
           gh release create "$TAG" assets/*.zip --draft --verify-tag --title "$TAG" --notes-file notes.md
           exit 0
         fi
-        echo "release $TAG exists (id $id): attaching the zip files, notes unchanged"
+        read -r id draft <<< "$release"
+        if [ "$draft" = true ]; then
+          echo "draft release $TAG exists (id $id): replacing its zip files, notes unchanged"
+        else
+          echo "published release $TAG exists (id $id): attaching the zip files it lacks, notes unchanged"
+        fi
         for file in assets/*.zip; do
           name=$(basename "$file")
           old=$(gh api --paginate "repos/$GH_REPO/releases/$id/assets" --jq ".[] | select(.name == \"$name\") | .id")
+          if [ -n "$old" ] && [ "$draft" != true ]; then
+            echo "$name: present, not replaced"
+            continue
+          fi
           for asset in $old; do
             gh api -X DELETE "repos/$GH_REPO/releases/assets/$asset"
           done

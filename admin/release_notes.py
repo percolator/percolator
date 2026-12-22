@@ -23,7 +23,7 @@ import re
 import sys
 
 TAG = re.compile(r"rel-([0-9]{1,9})-([0-9]{1,9})(?:-([0-9]{1,9}))?")
-CMAKE_VERSION = re.compile(r'set\(CPACK_PACKAGE_VERSION_(MAJOR|MINOR|PATCH) "([0-9]+)"\)')
+CMAKE_VERSION = re.compile(r'^\s*set\(CPACK_PACKAGE_VERSION_(MAJOR|MINOR|PATCH) "([0-9]+)"\)', re.MULTILINE)
 SECTION = re.compile(r"v([0-9]+)\.([0-9]+)(?:\.([0-9]+))?")
 
 
@@ -47,9 +47,10 @@ def tag_version(tag):
 
 def cmake_version(path="CommonCMake.txt"):
     with open(path, encoding="utf-8") as cmake:
-        parts = dict(CMAKE_VERSION.findall(cmake.read()))
-    if set(parts) != {"MAJOR", "MINOR", "PATCH"}:
-        fail(f"{path} does not set CPACK_PACKAGE_VERSION_MAJOR, _MINOR and _PATCH")
+        found = CMAKE_VERSION.findall(cmake.read())
+    parts = dict(found)
+    if len(found) != 3 or set(parts) != {"MAJOR", "MINOR", "PATCH"}:
+        fail(f"{path} does not set CPACK_PACKAGE_VERSION_MAJOR, _MINOR and _PATCH once each")
     return tuple(int(parts[key]) for key in ("MAJOR", "MINOR", "PATCH"))
 
 
