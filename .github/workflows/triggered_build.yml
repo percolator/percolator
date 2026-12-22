@@ -1,6 +1,12 @@
 name: Triggered Build
 
-on: workflow_dispatch
+# Builds the binaries and packages of a release for Linux, macOS and
+# Windows and uploads them as artifacts. Started by hand (Actions,
+# Triggered Build, Run workflow), or by release.yml on a push of a release
+# tag, which attaches the artifacts to the GitHub release of the tag.
+on:
+  workflow_dispatch:
+  workflow_call:
 
 jobs:
   build-ubuntu:
