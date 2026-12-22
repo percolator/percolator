@@ -1,3 +1,7 @@
+Unreleased
+Build, packaging and CI:
+* A push of a release tag rel-X-YY or rel-X-YY-ZZ (.github/workflows/release.yml) checks that its version is that of CommonCMake.txt and has a section in src/ChangeLog, builds the binaries and packages of the Triggered Build, and creates a draft GitHub release of the tag with one zip file per artifact and that section as notes (admin/release_notes.py). The draft is published by hand. Before, the zip files were downloaded and attached, and the notes written, by hand. A tag push runs the workflow files of the tagged commit, so the release branch needs these files.
+
 v4.00.3
 Only the I-spline PEPs change (the default, --rank-pep and --tdc-pep), and only upwards, at the top of the list; q values, scores, --pava-pep and --irls-pep give the same results as 4.00.2.
 Changes of results:

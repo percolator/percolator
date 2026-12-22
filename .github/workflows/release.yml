@@ -1,0 +1,75 @@
+name: Release
+
+# On a push of a release tag rel-X-YY or rel-X-YY-ZZ: builds the binaries
+# and packages (triggered_build.yml) and creates a draft GitHub release of
+# the tag with one zip file per artifact, <artifact>.zip, as attached to
+# rel-4-00-02 and rel-4-00-03 by hand, and with the section of the tag's
+# version in src/ChangeLog as release notes (admin/release_notes.py). The
+# draft is published by hand after its notes are read: Releases, the draft,
+# Edit, Publish release; or gh release edit rel-X-YY-ZZ --draft=false.
+# If a release of the tag exists, published or draft, the zip files are
+# attached to it, replacing files of the same name, and its notes and state
+# are left as they are.
+#
+# The job check fails within a minute, and nothing is built, if the tag's
+# version is not that of CommonCMake.txt or src/ChangeLog has no section of
+# it. A tag push runs the workflow files of the tagged commit, so the
+# release branch (branch-X-YY) needs this file, admin/release_notes.py and
+# the workflow_call trigger of triggered_build.yml. The Python wheels
+# (wheels.yml) and the container image (container.yaml) are still started
+# by hand.
+on:
+  push:
+    tags: ['rel-*']
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v6
+    - name: notes
+      run: python3 admin/release_notes.py "$GITHUB_REF_NAME"
+
+  build:
+    needs: check
+    uses: ./.github/workflows/triggered_build.yml
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+    # both actions of this job are pinned to a commit, since the job can
+    # write to the repository
+    - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+    - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      with:
+        path: artifacts
+    - name: zip
+      # the files of each artifact at the top of its zip file, as in the
+      # archives that the Actions page offers for download
+      run: |
+        mkdir assets
+        for dir in artifacts/*/; do
+          name=$(basename "$dir")
+          (cd "$dir" && zip -q -X -r "$GITHUB_WORKSPACE/assets/$name.zip" .)
+        done
+        ls -l assets
+    - name: notes
+      run: python3 admin/release_notes.py "$GITHUB_REF_NAME" > notes.md && cat notes.md
+    - name: release
+      env:
+        GH_TOKEN: ${{ github.token }}
+        GH_REPO: ${{ github.repository }}
+        TAG: ${{ github.ref_name }}
+      run: |
+        if gh release view "$TAG" > /dev/null 2>&1; then
+          echo "release $TAG exists: attaching the zip files, notes unchanged"
+          gh release upload "$TAG" assets/*.zip --clobber
+        else
+          gh release create "$TAG" assets/*.zip --draft --verify-tag --title "$TAG" --notes-file notes.md
+        fi
