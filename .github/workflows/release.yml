@@ -77,7 +77,9 @@ jobs:
       # are attached to an existing release through the REST API for the
       # same reason. A file of a draft is deleted before its replacement is
       # uploaded; a failed upload leaves the draft without it until the job
-      # is run again, but no one downloads from a draft.
+      # is run again, but no one downloads from a draft. A file of a
+      # published release is kept only if its upload was completed (state
+      # uploaded); one left by a failed upload (state starter) is replaced.
       run: |
         tagged=$(gh api "repos/$GH_REPO/commits/refs/tags/$TAG" --jq .sha)
         if [ "$tagged" != "$GITHUB_SHA" ]; then
@@ -97,12 +99,13 @@ jobs:
         fi
         for file in assets/*.zip; do
           name=$(basename "$file")
-          old=$(gh api --paginate "repos/$GH_REPO/releases/$id/assets" --jq ".[] | select(.name == \"$name\") | .id")
-          if [ -n "$old" ] && [ "$draft" != true ]; then
+          old=$(gh api --paginate "repos/$GH_REPO/releases/$id/assets" --jq ".[] | select(.name == \"$name\") | [.id, .state] | @tsv")
+          if [ "$draft" != true ] && grep -q $'\tuploaded$' <<< "$old"; then
             echo "$name: present, not replaced"
             continue
           fi
-          for asset in $old; do
+          ids=$(cut -f 1 <<< "$old")
+          for asset in $ids; do
             gh api -X DELETE "repos/$GH_REPO/releases/assets/$asset"
           done
           gh api -X POST -H "Content-Type: application/zip" --input "$file" \
