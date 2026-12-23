@@ -1,0 +1,113 @@
+name: Release
+
+# On a push of a release tag rel-X-YY or rel-X-YY-ZZ: builds the binaries
+# and packages (triggered_build.yml) and creates a draft GitHub release of
+# the tag with one zip file per artifact, <artifact>.zip, as attached to
+# rel-4-00-02 and rel-4-00-03 by hand, and with the section of the tag's
+# version in src/ChangeLog as release notes (admin/release_notes.py). The
+# draft is published by hand after its notes are read: Releases, the draft,
+# Edit, Publish release; or gh release edit rel-X-YY-ZZ --draft=false.
+# If a draft release of the tag exists, its zip files are replaced. A
+# published release only gets the zip files it lacks; none of its files is
+# replaced. The notes and state of an existing release are left as they
+# are. Nothing is attached if the tag no longer points to the commit that
+# was built.
+#
+# The job check fails within a minute, and nothing is built, if the tag's
+# version is not that of CommonCMake.txt or src/ChangeLog has no section of
+# it. A tag push runs the workflow files of the tagged commit, so the
+# release branch (branch-X-YY) needs this file, admin/release_notes.py and
+# the workflow_call trigger of triggered_build.yml. The Python wheels
+# (wheels.yml) and the container image (container.yaml) are still started
+# by hand.
+on:
+  push:
+    tags: ['rel-*']
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v6
+    - name: notes
+      run: python3 admin/release_notes.py "$GITHUB_REF_NAME"
+
+  build:
+    needs: check
+    uses: ./.github/workflows/triggered_build.yml
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+    # both actions of this job are pinned to a commit, since the job can
+    # write to the repository
+    - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+    - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      with:
+        path: artifacts
+    - name: zip
+      # the files of each artifact at the top of its zip file, as in the
+      # archives that the Actions page offers for download. download-artifact
+      # writes every file with mode 644, so the raw macOS binaries get their
+      # mode 755 back first.
+      run: |
+        chmod 755 artifacts/osx-binaries-*/*
+        mkdir assets
+        for dir in artifacts/*/; do
+          name=$(basename "$dir")
+          (cd "$dir" && zip -q -X -r "$GITHUB_WORKSPACE/assets/$name.zip" .)
+        done
+        ls -l assets
+    - name: notes
+      run: python3 admin/release_notes.py "$GITHUB_REF_NAME" > notes.md && cat notes.md
+    - name: release
+      env:
+        GH_TOKEN: ${{ github.token }}
+        GH_REPO: ${{ github.repository }}
+        TAG: ${{ github.ref_name }}
+      # The release of the tag is looked up in the REST list of releases,
+      # which includes drafts; gh release view and gh release upload find a
+      # draft by its tag through GraphQL, which can miss it. The zip files
+      # are attached to an existing release through the REST API for the
+      # same reason. A file of a draft is deleted before its replacement is
+      # uploaded; a failed upload leaves the draft without it until the job
+      # is run again, but no one downloads from a draft. A file of a
+      # published release is kept only if its upload was completed (state
+      # uploaded); one left by a failed upload (state starter) is replaced.
+      run: |
+        tagged=$(gh api "repos/$GH_REPO/commits/refs/tags/$TAG" --jq .sha)
+        if [ "$tagged" != "$GITHUB_SHA" ]; then
+          echo "tag $TAG points to $tagged, but $GITHUB_SHA was built: nothing attached"
+          exit 1
+        fi
+        release=$(gh api --paginate "repos/$GH_REPO/releases" --jq ".[] | select(.tag_name == \"$TAG\") | [.id, .draft] | @tsv" | head -n 1)
+        if [ -z "$release" ]; then
+          gh release create "$TAG" assets/*.zip --draft --verify-tag --title "$TAG" --notes-file notes.md
+          exit 0
+        fi
+        read -r id draft <<< "$release"
+        if [ "$draft" = true ]; then
+          echo "draft release $TAG exists (id $id): replacing its zip files, notes unchanged"
+        else
+          echo "published release $TAG exists (id $id): attaching the zip files it lacks, notes unchanged"
+        fi
+        for file in assets/*.zip; do
+          name=$(basename "$file")
+          old=$(gh api --paginate "repos/$GH_REPO/releases/$id/assets" --jq ".[] | select(.name == \"$name\") | [.id, .state] | @tsv")
+          if [ "$draft" != true ] && grep -q $'\tuploaded$' <<< "$old"; then
+            echo "$name: present, not replaced"
+            continue
+          fi
+          ids=$(cut -f 1 <<< "$old")
+          for asset in $ids; do
+            gh api -X DELETE "repos/$GH_REPO/releases/assets/$asset"
+          done
+          gh api -X POST -H "Content-Type: application/zip" --input "$file" \
+            "https://uploads.github.com/repos/$GH_REPO/releases/$id/assets?name=$name" --jq .name
+        done
